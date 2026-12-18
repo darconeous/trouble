@@ -676,7 +676,7 @@ impl<'d, P: PacketPool> ChannelManager<'d, P> {
                     self.handle_disconnect_response(res.scid)
                 }
                 L2capSignalCode::CONN_PARAM_UPDATE_REQ => {
-                    if manager.role_by_handle(conn) != Some(LeConnRole::Central) {
+                    if !cfg!(feature = "central") || manager.role_by_handle(conn) != Some(LeConnRole::Central) {
                         warn!(
                             "[l2cap][conn = {:?}] rejecting connection param update request: not Central",
                             conn
@@ -1639,6 +1639,31 @@ mod tests {
     use crate::mock_controller::MockController;
     use crate::prelude::{ConnParams, DefaultPacketPool};
     use crate::{Address, HostResources};
+
+    #[test]
+    fn peripheral_rejects_l2cap_param_request_before_notifying_the_application() {
+        let mut resources: HostResources<_, DefaultPacketPool, 1, 1> = HostResources::new();
+        let mut builder = crate::new(MockController::new(), &mut resources);
+        let host = builder.host();
+        let handle = ConnHandle::new(1);
+        host.connections
+            .connect(
+                handle,
+                Address::new(AddrKind::PUBLIC, BdAddr::new([0; 6])),
+                LeConnRole::Peripheral,
+                ConnParams::new(),
+            )
+            .unwrap();
+        // Valid interval range, zero latency and a two-second supervision timeout.
+        let request = [0x12, 42, 8, 0, 24, 0, 40, 0, 0, 0, 200, 0];
+        host.channels.signal(handle, &request, &host.connections).unwrap();
+        let Some((dest, reply)) = futures::FutureExt::now_or_never(host.connections.outbound()) else {
+            panic!("expected a command reject");
+        };
+        assert_eq!(dest, handle);
+        // Signaling CID, Command Reject, matching identifier, reason Command Not Understood.
+        assert_eq!(reply.as_ref(), &[6, 0, 5, 0, 1, 42, 2, 0, 0, 0]);
+    }
 
     #[test]
     fn channel_refcount() {

@@ -1125,7 +1125,9 @@ impl<'d, P: PacketPool> ConnectionManager<'d, P> {
             + crate::ControllerCmdSync<bt_hci::cmd::le::LeLongTermKeyRequestNegativeReply>
             + crate::ControllerCmdAsync<bt_hci::cmd::le::LeEnableEncryption>,
     {
-        use bt_hci::cmd::le::{LeEnableEncryption, LeLongTermKeyRequestNegativeReply, LeLongTermKeyRequestReply};
+        #[cfg(feature = "central")]
+        use bt_hci::cmd::le::LeEnableEncryption;
+        use bt_hci::cmd::le::{LeLongTermKeyRequestNegativeReply, LeLongTermKeyRequestReply};
 
         match _event {
             crate::security_manager::SecurityEventData::SendLongTermKey(handle, ediv, rand) => {
@@ -1168,6 +1170,7 @@ impl<'d, P: PacketPool> ConnectionManager<'d, P> {
                 });
                 reply_result?;
             }
+            #[cfg(feature = "central")]
             crate::security_manager::SecurityEventData::EnableEncryption(handle, bond_info) => {
                 let role = self.connection_by_handle(handle).map(|x| x.role);
                 if let Some(role) = role {

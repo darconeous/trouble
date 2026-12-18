@@ -163,7 +163,8 @@ fn queue_timer_change(events: &Channel<NoopRawMutex, SecurityEventData, 3>) {
 pub(crate) enum SecurityEventData {
     /// A long term key request has been issued (handle, ediv, rand)
     SendLongTermKey(ConnHandle, u16, [u8; 8]),
-    /// Enable encryption on channel
+    /// Only a central initiates encryption. A peripheral answers the LTK request.
+    #[cfg(feature = "central")]
     EnableEncryption(ConnHandle, BondInformation),
     /// Pairing timeout
     Timeout,
@@ -1383,6 +1384,7 @@ impl<'sm, 'cm, 'cm2, 'cs, P: PacketPool> PairingOps<P> for PairingOpsImpl<'sm, '
             encryption_key_len,
         };
         self.try_update_bond_information(&bond_info)?;
+        #[cfg(feature = "central")]
         self.events
             .try_send(SecurityEventData::EnableEncryption(self.conn_handle, bond_info.clone()))
             .map_err(|_| Error::OutOfMemory)?;
@@ -1394,6 +1396,7 @@ impl<'sm, 'cm, 'cm2, 'cs, P: PacketPool> PairingOps<P> for PairingOpsImpl<'sm, '
             return Ok(None);
         }
         if let Some(bond) = self.find_bond() {
+            #[cfg(feature = "central")]
             self.events
                 .try_send(SecurityEventData::EnableEncryption(self.conn_handle, bond.clone()))
                 .map_err(|_| Error::OutOfMemory)?;

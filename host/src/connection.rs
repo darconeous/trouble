@@ -339,10 +339,15 @@ impl ConnectionParamsRequest {
         self.responded = true;
 
         let params = params.unwrap_or(&self.params);
+        // Without the HCI request event, this can only be an L2CAP request
+        // from a peripheral. Only a central can initiate the resulting update.
         if !params.is_valid() {
             return self.reject(stack).await;
         }
 
+        #[cfg(not(feature = "central"))]
+        return self.reject(stack).await;
+        #[cfg(feature = "central")]
         match stack.host.async_command(into_le_conn_update(self.handle, params)).await {
             Ok(()) => {
                 let param = ConnParamUpdateRes { result: 0 };

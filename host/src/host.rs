@@ -32,10 +32,12 @@ use bt_hci::data::{AclBroadcastFlag, AclPacket, AclPacketBoundary};
 use bt_hci::event::le::LeAdvertisingReport;
 #[cfg(feature = "scan")]
 use bt_hci::event::le::LeExtendedAdvertisingReport;
+#[cfg(feature = "connection-params-update")]
+use bt_hci::event::le::LeRemoteConnectionParameterRequest;
 use bt_hci::event::le::{
     LeAdvertisingSetTerminated, LeConnectionComplete, LeConnectionRateChange, LeConnectionUpdateComplete,
     LeDataLengthChange, LeEnhancedConnectionComplete, LeEventKind, LeEventPacket, LeFrameSpaceUpdateComplete,
-    LePhyUpdateComplete, LeRemoteConnectionParameterRequest,
+    LePhyUpdateComplete,
 };
 #[cfg(feature = "iso")]
 use bt_hci::event::le::{LeCisEstablished, LeCisRequest};
@@ -43,8 +45,8 @@ use bt_hci::event::{DisconnectionComplete, EventKind, NumberOfCompletedPackets, 
 #[cfg(feature = "security")]
 use bt_hci::param::BdAddr;
 use bt_hci::param::{
-    AddrKind, AdvHandle, AdvSet, ConnHandle, DisconnectReason, EventMask, EventMaskPage2, FilterDuplicates, LeConnRole,
-    LeEventMask, Status,
+    AddrKind, AdvHandle, AdvSet, ConnHandle, DisconnectReason, EventMask, EventMaskPage2, LeConnRole, LeEventMask,
+    Status,
 };
 use bt_hci::{ControllerToHostPacket, FromHciBytes, WriteHci};
 use embassy_futures::select::{select3, select5, Either3, Either5};
@@ -70,6 +72,7 @@ use crate::connection_manager::ResolvablePrivateAddrs;
 use crate::connection_manager::{AclSendLock, ConnectionManager, ConnectionStorage};
 use crate::cursor::WriteCursor;
 use crate::pdu::Pdu;
+#[cfg(feature = "connection-params-update")]
 use crate::prelude::{ConnectionParamsRequest, RequestedConnParams};
 #[cfg(feature = "security")]
 use crate::security_manager::SecurityEventData;
@@ -303,12 +306,14 @@ where
 
     /// Poll whether any command should be cancelled or the resolving list should be synced.
     fn poll_cancelled(&self, cx: &mut Context<'_>) -> Poll<CancelledCommandState> {
+        #[cfg(feature = "central")]
         if let Poll::Ready(ctx) = self.connect_command_state.poll_cancelled(cx) {
             return Poll::Ready(CancelledCommandState::Connect(ctx));
         }
         if let Poll::Ready(ctx) = self.advertise_command_state.poll_cancelled(cx) {
             return Poll::Ready(CancelledCommandState::Advertise(ctx));
         }
+        #[cfg(feature = "scan")]
         if let Poll::Ready(ctx) = self.scan_command_state.poll_cancelled(cx) {
             return Poll::Ready(CancelledCommandState::Scan(ctx));
         }
@@ -1458,6 +1463,7 @@ impl<'d, C: Controller, P: PacketPool> RxRunner<'d, C, P> {
                                         );
                                     }
                                 }
+                                #[cfg(feature = "connection-params-update")]
                                 LeEventKind::LeRemoteConnectionParameterRequest => {
                                     let event = unwrap!(LeRemoteConnectionParameterRequest::from_hci_bytes_complete(
                                         event.data
@@ -1475,7 +1481,6 @@ impl<'d, C: Controller, P: PacketPool> RxRunner<'d, C, P> {
                                             ..Default::default()
                                         },
                                         event.handle,
-                                        #[cfg(feature = "connection-params-update")]
                                         false,
                                     );
                                     let _ = host
@@ -1562,8 +1567,10 @@ impl<'d, C: Controller, P: PacketPool> RxRunner<'d, C, P> {
 }
 
 enum CancelledCommandState {
+    #[cfg(feature = "central")]
     Connect(bool),
     Advertise(bool),
+    #[cfg(feature = "scan")]
     Scan(bool),
     #[cfg(feature = "security")]
     SyncResolvingList(ResolvingListUpdate),
@@ -1795,6 +1802,7 @@ impl<'d, C: Controller, P: PacketPool> ControlRunner<'d, C, P> {
                     request.confirm();
                 }
                 Either5::Third(action) => match action {
+                    #[cfg(feature = "central")]
                     CancelledCommandState::Connect(_) => {
                         trace!("[host] cancel connection create");
                         if let Err(err) = host.command(LeCreateConnCancel::new()).await {
@@ -1803,22 +1811,23 @@ impl<'d, C: Controller, P: PacketPool> ControlRunner<'d, C, P> {
                         // Signal to ensure no one is stuck
                         host.connect_command_state.canceled();
                     }
-                    CancelledCommandState::Advertise(ext) => {
+                    CancelledCommandState::Advertise(extended) => {
                         trace!("[host] disabling advertising");
-                        if ext {
-                            host.command(LeSetExtAdvEnable::new(false, &[])).await?
-                        } else {
-                            host.command(LeSetAdvEnable::new(false)).await?
+                        match extended {
+                            #[cfg(feature = "extended-advertising")]
+                            true => host.command(LeSetExtAdvEnable::new(false, &[])).await?,
+                            _ => host.command(LeSetAdvEnable::new(false)).await?,
                         }
                         host.advertise_command_state.canceled();
                     }
+                    #[cfg(feature = "scan")]
                     CancelledCommandState::Scan(ext) => {
                         trace!("[host] disabling scanning");
                         if ext {
                             // TODO: A bit opinionated but not more than before
                             host.command(LeSetExtScanEnable::new(
                                 false,
-                                FilterDuplicates::Disabled,
+                                bt_hci::param::FilterDuplicates::Disabled,
                                 bt_hci::param::Duration::from_secs(0),
                                 bt_hci::param::Duration::from_secs(0),
                             ))
@@ -1977,5 +1986,36 @@ impl<F: FnOnce()> OnDrop<F> {
 impl<F: FnOnce()> Drop for OnDrop<F> {
     fn drop(&mut self) {
         unsafe { self.f.as_ptr().read()() }
+    }
+}
+
+#[cfg(all(test, feature = "peripheral"))]
+mod tests {
+    use super::*;
+    use crate::mock_controller::MockController;
+    use crate::prelude::DefaultPacketPool;
+    use crate::HostResources;
+
+    #[test]
+    fn advertising_cancellation_preserves_the_command_kind() {
+        let mut resources: HostResources<_, DefaultPacketPool, 1, 1> = HostResources::new();
+        let mut builder = crate::new(MockController::new(), &mut resources);
+        let host = builder.host();
+        let mut cx = Context::from_waker(core::task::Waker::noop());
+
+        host.advertise_command_state.cancel(false);
+        assert!(matches!(
+            host.poll_cancelled(&mut cx),
+            Poll::Ready(CancelledCommandState::Advertise(false))
+        ));
+        host.advertise_command_state.canceled();
+        #[cfg(feature = "extended-advertising")]
+        {
+            host.advertise_command_state.cancel(true);
+            assert!(matches!(
+                host.poll_cancelled(&mut cx),
+                Poll::Ready(CancelledCommandState::Advertise(true))
+            ));
+        }
     }
 }
