@@ -47,8 +47,11 @@ impl PairingData {
     }
 }
 
+// Paired tests simulate both peers even when the controller is peripheral-only.
+#[cfg(any(feature = "central", test))]
 pub mod central;
 #[cfg(feature = "legacy-pairing")]
+#[cfg(any(feature = "central", test))]
 pub mod legacy_central;
 #[cfg(feature = "legacy-pairing")]
 pub mod legacy_peripheral;
@@ -98,9 +101,11 @@ pub trait PairingOps<P: PacketPool> {
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 enum State {
+    #[cfg(any(feature = "central", test))]
     Central(central::Pairing),
     Peripheral(peripheral::Pairing),
     #[cfg(feature = "legacy-pairing")]
+    #[cfg(any(feature = "central", test))]
     LegacyCentral(legacy_central::Pairing),
     #[cfg(feature = "legacy-pairing")]
     LegacyPeripheral(legacy_peripheral::Pairing),
@@ -116,14 +121,17 @@ pub struct Pairing {
 impl Pairing {
     pub(crate) fn is_central(&self) -> bool {
         match &self.state {
+            #[cfg(any(feature = "central", test))]
             State::Central(_) => true,
             #[cfg(feature = "legacy-pairing")]
+            #[cfg(any(feature = "central", test))]
             State::LegacyCentral(_) => true,
             _ => false,
         }
     }
 
     #[cfg(feature = "legacy-pairing")]
+    #[cfg(any(feature = "central", test))]
     pub(crate) fn is_lesc_central(&self) -> bool {
         matches!(&self.state, State::Central(_))
     }
@@ -135,9 +143,11 @@ impl Pairing {
 
     pub(crate) fn result(&self) -> Option<Result<(), Error>> {
         match &self.state {
+            #[cfg(any(feature = "central", test))]
             State::Central(c) => c.result(),
             State::Peripheral(p) => p.result(),
             #[cfg(feature = "legacy-pairing")]
+            #[cfg(any(feature = "central", test))]
             State::LegacyCentral(c) => c.result(),
             #[cfg(feature = "legacy-pairing")]
             State::LegacyPeripheral(p) => p.result(),
@@ -170,9 +180,11 @@ impl Pairing {
         rng: &mut RNG,
     ) -> Result<(), Error> {
         match &mut self.state {
+            #[cfg(any(feature = "central", test))]
             State::Central(central) => central.handle_input(input, &mut self.pairing_data, ops, rng),
             State::Peripheral(peripheral) => peripheral.handle_input(input, &mut self.pairing_data, ops, rng),
             #[cfg(feature = "legacy-pairing")]
+            #[cfg(any(feature = "central", test))]
             State::LegacyCentral(central) => central.handle_input(input, &mut self.pairing_data, ops, rng),
             #[cfg(feature = "legacy-pairing")]
             State::LegacyPeripheral(peripheral) => peripheral.handle_input(input, &mut self.pairing_data, ops, rng),
@@ -181,9 +193,11 @@ impl Pairing {
 
     pub(crate) fn security_level(&self) -> SecurityLevel {
         let is_encrypted = match &self.state {
+            #[cfg(any(feature = "central", test))]
             State::Central(c) => c.is_encrypted(),
             State::Peripheral(p) => p.is_encrypted(),
             #[cfg(feature = "legacy-pairing")]
+            #[cfg(any(feature = "central", test))]
             State::LegacyCentral(c) => c.is_encrypted(),
             #[cfg(feature = "legacy-pairing")]
             State::LegacyPeripheral(p) => p.is_encrypted(),
@@ -203,6 +217,7 @@ impl Pairing {
         self.pairing_data.bond_information.as_ref()
     }
 
+    #[cfg(any(feature = "central", test))]
     pub(crate) fn new_central(local_address: Address, peer_address: Address, local_io: IoCapabilities) -> Pairing {
         Pairing {
             pairing_data: PairingData::new(
@@ -215,6 +230,7 @@ impl Pairing {
         }
     }
 
+    #[cfg(any(feature = "central", test))]
     pub(crate) fn initiate_central<P: PacketPool, OPS: PairingOps<P>>(
         local_address: Address,
         peer_address: Address,
@@ -287,6 +303,7 @@ impl Pairing {
 
     /// Switch from a LESC Central to a Legacy Central when the peer doesn't support SC.
     #[cfg(feature = "legacy-pairing")]
+    #[cfg(any(feature = "central", test))]
     pub(crate) fn switch_to_legacy_central(self) -> Result<Pairing, Error> {
         use crate::codec::Encode;
 
@@ -320,6 +337,7 @@ impl Pairing {
 
     pub(crate) fn is_waiting_bonded_encryption(&self) -> bool {
         match &self.state {
+            #[cfg(any(feature = "central", test))]
             State::Central(c) => c.is_waiting_bonded_encryption(),
             _ => false,
         }
@@ -343,9 +361,11 @@ impl Pairing {
 
     pub(crate) fn mark_timeout(&mut self) {
         match &mut self.state {
+            #[cfg(any(feature = "central", test))]
             State::Central(c) => c.mark_timeout(),
             State::Peripheral(p) => p.mark_timeout(),
             #[cfg(feature = "legacy-pairing")]
+            #[cfg(any(feature = "central", test))]
             State::LegacyCentral(c) => c.mark_timeout(),
             #[cfg(feature = "legacy-pairing")]
             State::LegacyPeripheral(p) => p.mark_timeout(),

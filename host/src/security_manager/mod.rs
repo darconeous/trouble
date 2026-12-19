@@ -470,6 +470,7 @@ impl Inner {
         pairing_sm.handle_l2cap_command(command, payload, &mut ops, &mut self.rng)
     }
 
+    #[cfg(feature = "central")]
     fn handle_central<P: PacketPool>(
         &mut self,
         bonds: &mut VecView<BondInformation>,
@@ -727,23 +728,20 @@ impl Inner {
             peer_identity,
             state: &self.state,
         };
-        if role == LeConnRole::Peripheral {
-            self.pairing_sm = Some(Pairing::initiate_peripheral(
-                local_address,
-                peer_address,
-                &mut ops,
-                local_io,
-                user_initiated,
-            )?);
-        } else {
-            self.pairing_sm = Some(Pairing::initiate_central(
-                local_address,
-                peer_address,
-                &mut ops,
-                local_io,
-                user_initiated,
-            )?);
-        }
+        let initiate = match role {
+            LeConnRole::Peripheral => Pairing::initiate_peripheral,
+            #[cfg(feature = "central")]
+            LeConnRole::Central => Pairing::initiate_central,
+            #[cfg(not(feature = "central"))]
+            LeConnRole::Central => return Err(Error::InvalidState),
+        };
+        self.pairing_sm = Some(initiate(
+            local_address,
+            peer_address,
+            &mut ops,
+            local_io,
+            user_initiated,
+        )?);
         Ok(())
     }
 }
@@ -1001,6 +999,7 @@ impl<'d> SecurityManager<'d> {
         )
     }
 
+    #[cfg(feature = "central")]
     fn handle_central<P: PacketPool>(
         &self,
         pdu: Pdu<P::Packet>,
@@ -1030,10 +1029,12 @@ impl<'d> SecurityManager<'d> {
     ) -> Result<(), Error> {
         let role = storage.role;
 
-        let result = if role == LeConnRole::Peripheral {
-            self.handle_peripheral(pdu, connections, storage)
-        } else {
-            self.handle_central(pdu, connections, storage)
+        let result = match role {
+            LeConnRole::Peripheral => self.handle_peripheral(pdu, connections, storage),
+            #[cfg(feature = "central")]
+            LeConnRole::Central => self.handle_central(pdu, connections, storage),
+            #[cfg(not(feature = "central"))]
+            LeConnRole::Central => return Err(Error::InvalidState),
         };
 
         {
@@ -1581,6 +1582,25 @@ mod tests {
             assert_eq!(inner.pairing_sm.as_ref().unwrap().peer_address(), other);
             Ok(())
         }));
+    }
+
+    #[test]
+    fn peripheral_initiation_sends_a_security_request() {
+        let mgr = setup_manager();
+        let handle = ConnHandle::new(5);
+        let peer = Address::random([0x13, 2, 3, 4, 5, 6]);
+        unwrap!(mgr.connect(handle, peer, LeConnRole::Peripheral, ConnParams::new()));
+        let mut inner = test_inner(peer);
+        inner.pairing_sm = None;
+        let mut bonds = heapless::Vec::<BondInformation, 4>::new();
+        let events = Channel::new();
+        unwrap!(mgr.with_connected_handle(handle, |storage| {
+            inner.initiate(&mut bonds, &events, mgr, storage, true)
+        }));
+        assert!(!inner.pairing_sm.unwrap().is_central());
+        let (dest, request) = futures::FutureExt::now_or_never(mgr.outbound()).unwrap();
+        assert_eq!(dest, handle);
+        assert_eq!(request.as_ref()[4], u8::from(Command::SecurityRequest));
     }
 
     #[test]

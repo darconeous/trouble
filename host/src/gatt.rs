@@ -353,15 +353,7 @@ impl<'stack, P: PacketPool> GattData<'stack, P> {
 
     /// Get the raw incoming ATT PDU.
     pub fn incoming(&self) -> AttClient<'_> {
-        // We know that:
-        // - The PDU is decodable, as it was already decoded once before adding it to the connection queue
-        // - The PDU is of type `Att::Client` because only those types of PDUs are added to the connection queue
-        let att = unwrap!(Att::decode(self.pdu.as_ref().unwrap().as_ref()));
-        let Att::Client(client) = att else {
-            unreachable!("Expected Att::Client, got {:?}", att)
-        };
-
-        client
+        queued_client(self.pdu.as_ref().unwrap().as_ref())
     }
 
     /// Respond directly to request.
@@ -852,6 +844,15 @@ where
     }
 }
 
+// Only decoded client PDUs enter this queue. Report the offending opcode
+// without pulling in Debug for every ATT variant or logging payload data.
+fn queued_client(bytes: &[u8]) -> AttClient<'_> {
+    match unwrap!(Att::decode(bytes)) {
+        Att::Client(client) => client,
+        Att::Server(_) => unreachable!("Expected ATT client PDU, got opcode {:#04x}", bytes[0]),
+    }
+}
+
 fn process_accept<'stack, P>(
     pdu: &Pdu<P::Packet>,
     connection: &Connection<'stack, P>,
@@ -860,12 +861,7 @@ fn process_accept<'stack, P>(
 where
     P: PacketPool,
 {
-    // - The PDU is decodable, as it was already decoded once before adding it to the connection queue
-    // - The PDU is of type `Att::Client` because only those types of PDUs are added to the connection queue
-    let att = unwrap!(Att::decode(pdu.as_ref()));
-    let Att::Client(att) = att else {
-        unreachable!("Expected Att::Client, got {:?}", att)
-    };
+    let att = queued_client(pdu.as_ref());
     let mut tx = P::allocate().ok_or(Error::OutOfMemory)?;
     let mut w = WriteCursor::new(tx.as_mut());
     let (mut header, mut data) = w.split(4)?;
@@ -897,12 +893,7 @@ fn process_reject<'stack, P: PacketPool>(
     connection: &Connection<'stack, P>,
     code: AttErrorCode,
 ) -> Result<Reply<'stack, P>, Error> {
-    // - The PDU is decodable, as it was already decoded once before adding it to the connection queue
-    // - The PDU is of type `Att::Client` because only those types of PDUs are added to the connection queue
-    let att = unwrap!(Att::decode(pdu.as_ref()));
-    let Att::Client(att) = att else {
-        unreachable!("Expected Att::Client, got {:?}", att)
-    };
+    let att = queued_client(pdu.as_ref());
     let handle = match att {
         AttClient::Request(AttReq::Write { handle, .. }) => handle,
         AttClient::Command(AttCmd::Write { handle, .. }) => handle,
@@ -1960,6 +1951,12 @@ mod tests {
     use crate::pdu::Pdu;
     use crate::prelude::*;
     use crate::Address;
+
+    #[test]
+    #[should_panic(expected = "Expected ATT client PDU, got opcode 0x0b")]
+    fn queued_server_response_reports_the_opcode() {
+        queued_client(&[att::ATT_READ_RSP, 1, 2, 3]);
+    }
 
     /// Build a ReadByType ATT request PDU (ATT payload only, no L2CAP header).
     fn build_read_by_type_pdu(start: u16, end: u16, uuid: &Uuid) -> (<DefaultPacketPool as PacketPool>::Packet, usize) {
